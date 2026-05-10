@@ -1,0 +1,715 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>🦖 Dino Runner</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+body {
+  background: linear-gradient(135deg, #1a1a2e, #16213e);
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  font-family: 'Courier New', monospace;
+}
+canvas {
+  border: 2px solid #333;
+  border-radius: 8px;
+  background: #fafafa;
+  box-shadow: 0 8px 32px rgba(0,0,0,0.5);
+  cursor: pointer;
+}
+</style>
+</head>
+<body>
+<canvas id="game" width="900" height="380"></canvas>
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+const GROUND_Y = 300;
+const GRAVITY = 0.7;
+const JUMP_VEL = -13.5;
+const BASE_SPEED = 6;
+const MAX_SPEED = 22;
+const DINO_W = 48;
+const DINO_H = 56;
+
+let dino, obstacles, clouds, particles, groundCracks;
+let score, highScore, speed, gameOver, frame, gameStarted;
+let spawnTimer, difficultyTimer;
+
+// Trees
+const TREE_TYPES = [
+  { name: 'pine', w: 30, h: 68, trunkW: 10 },
+  { name: 'oak', w: 44, h: 60, trunkW: 14 },
+  { name: 'palm', w: 38, h: 76, trunkW: 8 },
+  { name: 'birch', w: 32, h: 54, trunkW: 10 },
+  { name: 'baobab', w: 46, h: 64, trunkW: 20 },
+  { name: 'willow', w: 42, h: 72, trunkW: 12 },
+];
+
+const CACTUS_TYPES = [
+  { name: 'saguaro', w: 22, h: 54 },
+  { name: 'prickly', w: 30, h: 42 },
+  { name: 'barrel', w: 32, h: 36 },
+  { name: 'cholla', w: 26, h: 48 },
+];
+
+function makeDino() {
+  return {
+    x: 80, y: GROUND_Y - DINO_H, vy: 0, w: DINO_W, h: DINO_H,
+    grounded: true, legFrame: 0, legTimer: 0, blinkTimer: 0, eyeOpen: true
+  };
+}
+
+function reset() {
+  dino = makeDino();
+  obstacles = [];
+  clouds = [];
+  particles = [];
+  groundCracks = [];
+  score = 0;
+  speed = BASE_SPEED;
+  gameOver = false;
+  frame = 0;
+  gameStarted = false;
+  spawnTimer = 0;
+  difficultyTimer = 0;
+  for (let i = 0; i < 4; i++)
+    clouds.push({ x: 100 + i * 250, y: 30 + Math.random() * 80, w: 50 + Math.random() * 40, speed: 0.3 + Math.random() * 0.4 });
+  for (let i = 0; i < 10; i++)
+    groundCracks.push({ x: i * 100 + Math.random() * 60, w: 3 + Math.random() * 6 });
+}
+
+function spawnObstacle() {
+  const last = obstacles[obstacles.length - 1];
+  // Dynamic gap: gets smaller as speed increases
+  const minGap = 300 - speed * 10;
+  const maxGap = 500 - speed * 12;
+  const gap = Math.max(150, minGap + Math.random() * (Math.max(180, maxGap) - minGap));
+  const lastX = last ? last.x : -999;
+  if (lastX < 900 - gap) {
+    const isTree = Math.random() < 0.55;
+    let type;
+    if (isTree) {
+      type = { kind: 'tree', ...TREE_TYPES[Math.floor(Math.random() * TREE_TYPES.length)] };
+    } else {
+      type = { kind: 'cactus', ...CACTUS_TYPES[Math.floor(Math.random() * CACTUS_TYPES.length)] };
+    }
+    const obs = {
+      x: 920,
+      y: GROUND_Y - type.h,
+      w: type.w,
+      h: type.h,
+      type: type,
+    };
+    obstacles.push(obs);
+
+    // Occasionally spawn double obstacles (side-by-side)
+    if (speed > 10 && Math.random() < 0.2 + (speed - 10) * 0.02) {
+      let type2;
+      if (Math.random() < 0.5) {
+        type2 = { kind: 'tree', ...TREE_TYPES[Math.floor(Math.random() * TREE_TYPES.length)] };
+      } else {
+        type2 = { kind: 'cactus', ...CACTUS_TYPES[Math.floor(Math.random() * CACTUS_TYPES.length)] };
+      }
+      obstacles.push({
+        x: obs.x + type.w + 15 + Math.random() * 30,
+        y: GROUND_Y - type2.h,
+        w: type2.w,
+        h: type2.h,
+        type: type2,
+      });
+    }
+  }
+}
+
+function update() {
+  if (!gameStarted || gameOver) return;
+
+  frame++;
+
+  // Speed increases with score - much faster scaling
+  speed = Math.min(BASE_SPEED + Math.floor(score / 80), MAX_SPEED);
+
+  // Dino physics
+  dino.vy += GRAVITY;
+  dino.y += dino.vy;
+  if (dino.y >= GROUND_Y - DINO_H) {
+    dino.y = GROUND_Y - DINO_H;
+    dino.vy = 0;
+    dino.grounded = true;
+  }
+
+  // Leg animation
+  if (dino.grounded) {
+    dino.legTimer++;
+    if (dino.legTimer > 5) {
+      dino.legFrame = (dino.legFrame + 1) % 2;
+      dino.legTimer = 0;
+    }
+  }
+
+  // Blink
+  dino.blinkTimer++;
+  if (dino.blinkTimer > 120) {
+    dino.eyeOpen = false;
+    if (dino.blinkTimer > 126) {
+      dino.eyeOpen = true;
+      dino.blinkTimer = 0;
+    }
+  }
+
+  // Spawn obstacles - more aggressive
+  spawnTimer++;
+  const spawnInterval = Math.max(20, 50 - Math.floor(speed * 1.5));
+  if (spawnTimer >= spawnInterval) {
+    spawnTimer = 0;
+    spawnObstacle();
+  }
+  // Extra random spawns at higher speeds
+  if (speed > 12 && Math.random() < 0.15) spawnObstacle();
+
+  // Update obstacles
+  for (let i = obstacles.length - 1; i >= 0; i--) {
+    const o = obstacles[i];
+    o.x -= speed;
+    if (o.x + o.w < -30) {
+      obstacles.splice(i, 1);
+      score++;
+    }
+  }
+
+  // Running particles
+  if (dino.grounded && frame % 3 === 0) {
+    particles.push({
+      x: dino.x + 10, y: GROUND_Y - 2,
+      vx: -Math.random() * 2 - 0.5, vy: -Math.random() * 2 - 0.5,
+      life: 14, maxLife: 14, size: 2 + Math.random() * 4
+    });
+  }
+
+  // Update particles
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vy += 0.06;
+    p.life--;
+    if (p.life <= 0) particles.splice(i, 1);
+  }
+  if (particles.length > 60) particles.splice(0, particles.length - 60);
+
+  // Clouds
+  for (const c of clouds) {
+    c.x -= c.speed;
+    if (c.x + c.w < -60) {
+      c.x = 920;
+      c.y = 30 + Math.random() * 80;
+      c.w = 50 + Math.random() * 40;
+    }
+  }
+
+  // Ground cracks
+  for (let i = groundCracks.length - 1; i >= 0; i--) {
+    groundCracks[i].x -= speed;
+    if (groundCracks[i].x < -20) groundCracks.splice(i, 1);
+  }
+
+  // Collision
+  for (const o of obstacles) {
+    const m = 5;
+    if (rectCollide(
+      dino.x + m, dino.y + m, dino.w - m * 2, dino.h - m * 2,
+      o.x + m, o.y + m, o.w - m * 2, o.h - m * 2
+    )) {
+      gameOver = true;
+      if (score > highScore) highScore = score;
+      break;
+    }
+  }
+}
+
+function rectCollide(ax, ay, aw, ah, bx, by, bw, bh) {
+  return ax < bx + bw && ax + aw > bx && ay < by + bh && ay + ah > by;
+}
+
+function drawDino() {
+  const d = dino;
+  ctx.save();
+
+  // Body
+  ctx.fillStyle = '#4a4a4a';
+  roundRect(ctx, d.x + 6, d.y + 10, d.w - 12, d.h - 22, 6);
+
+  // Head
+  roundRect(ctx, d.x + 20, d.y, 26, 28, 5);
+  roundRect(ctx, d.x + 28, d.y + 18, 18, 12, 3);
+
+  // Eye
+  ctx.fillStyle = d.eyeOpen ? '#222' : '#4a4a4a';
+  ctx.beginPath();
+  ctx.arc(d.x + 36, d.y + 12, 4, 0, Math.PI * 2);
+  ctx.fill();
+  if (d.eyeOpen) {
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(d.x + 37, d.y + 10, 1.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Eyebrow
+  ctx.strokeStyle = '#4a4a4a';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(d.x + 32, d.y + 6);
+  ctx.lineTo(d.x + 40, d.y + 5);
+  ctx.stroke();
+
+  // Mouth
+  ctx.fillStyle = '#333';
+  ctx.fillRect(d.x + 32, d.y + 24, 12, 2);
+
+  // Arms
+  ctx.fillStyle = '#4a4a4a';
+  ctx.fillRect(d.x + 10, d.y + 26, 8, 4);
+  ctx.fillRect(d.x + 12, d.y + 26, 4, 8);
+
+  // Legs
+  ctx.fillStyle = '#3a3a3a';
+  if (d.grounded) {
+    ctx.fillRect(d.x + 10, d.y + d.h - 16, 10, 16);
+    ctx.fillRect(d.x + 28, d.y + d.h - 16, 10, 16);
+    ctx.fillStyle = '#4a4a4a';
+    ctx.fillRect(d.x + 7, d.y + d.h - 4, 16, 4);
+    ctx.fillRect(d.x + 25, d.y + d.h - 4, 16, 4);
+  } else {
+    ctx.fillRect(d.x + 8, d.y + d.h - 18, 10, 18);
+    ctx.fillRect(d.x + 30, d.y + d.h - 12, 10, 12);
+    ctx.fillRect(d.x + 5, d.y + d.h - 4, 16, 4);
+    ctx.fillRect(d.x + 27, d.y + d.h - 4, 16, 4);
+  }
+
+  // Tail
+  ctx.fillStyle = '#4a4a4a';
+  ctx.beginPath();
+  ctx.moveTo(d.x + 6, d.y + 14);
+  ctx.lineTo(d.x - 10, d.y + 24);
+  ctx.lineTo(d.x + 4, d.y + 28);
+  ctx.closePath();
+  ctx.fill();
+
+  // Back spikes
+  ctx.fillStyle = '#555';
+  for (let i = 0; i < 4; i++) {
+    const sx = d.x + 8 + i * 7;
+    ctx.beginPath();
+    ctx.moveTo(sx, d.y + 10);
+    ctx.lineTo(sx + 3, d.y + 4);
+    ctx.lineTo(sx + 6, d.y + 10);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function drawTree(o) {
+  const t = o.type;
+  ctx.save();
+
+  if (t.name === 'pine') {
+    ctx.fillStyle = '#5D4037';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2, o.y + 24, t.trunkW, o.h - 24);
+    ctx.fillStyle = '#1B5E20';
+    for (let i = 0; i < 3; i++) {
+      const yy = o.y + i * 18;
+      ctx.beginPath();
+      ctx.moveTo(o.x + o.w / 2, yy);
+      ctx.lineTo(o.x + 2, yy + 22);
+      ctx.lineTo(o.x + o.w - 2, yy + 22);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillStyle = '#2E7D32';
+    ctx.beginPath();
+    ctx.moveTo(o.x + o.w / 2, o.y - 4);
+    ctx.lineTo(o.x + 4, o.y + 20);
+    ctx.lineTo(o.x + o.w - 4, o.y + 20);
+    ctx.closePath();
+    ctx.fill();
+  } else if (t.name === 'oak') {
+    ctx.fillStyle = '#5D4037';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2, o.y + 22, t.trunkW, o.h - 22);
+    ctx.fillStyle = '#2E7D32';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 - 2, o.y + 16, o.w / 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#388E3C';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 + 6, o.y + 20, 12, 0, Math.PI * 2);
+    ctx.arc(o.x + o.w / 2 - 10, o.y + 14, 10, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#43A047';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 - 4, o.y + 10, 7, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'palm') {
+    ctx.fillStyle = '#6D4C41';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2, o.y + 12, t.trunkW, o.h - 12);
+    ctx.fillStyle = '#F5F5DC';
+    for (let i = 0; i < 3; i++) {
+      const yy = o.y + 18 + i * 14;
+      ctx.fillRect(o.x + (o.w - t.trunkW) / 2 - 1, yy, t.trunkW + 2, 3);
+    }
+    ctx.strokeStyle = '#2E7D32';
+    ctx.lineWidth = 3;
+    for (let a = -70; a <= 70; a += 15) {
+      const rad = a * Math.PI / 180;
+      ctx.beginPath();
+      ctx.moveTo(o.x + o.w / 2, o.y + 6);
+      ctx.lineTo(o.x + o.w / 2 + Math.sin(rad) * 26, o.y + 6 - Math.cos(rad) * 20);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#8D6E63';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 - 4, o.y + 14, 4, 0, Math.PI * 2);
+    ctx.arc(o.x + o.w / 2 + 6, o.y + 16, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'birch') {
+    ctx.fillStyle = '#E0E0E0';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2, o.y + 10, t.trunkW, o.h - 10);
+    ctx.strokeStyle = '#555';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i++) {
+      const by = o.y + 14 + i * 10;
+      ctx.beginPath();
+      ctx.moveTo(o.x + (o.w - t.trunkW) / 2 + 1, by);
+      ctx.lineTo(o.x + (o.w - t.trunkW) / 2 + t.trunkW - 2, by + 2);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#F9A825';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2, o.y + 4, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FDD835';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 + 5, o.y + 8, 9, 0, Math.PI * 2);
+    ctx.arc(o.x + o.w / 2 - 6, o.y + 2, 8, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'baobab') {
+    ctx.fillStyle = '#8D6E63';
+    ctx.beginPath();
+    ctx.moveTo(o.x + o.w / 2, o.y + 10);
+    ctx.lineTo(o.x + 2, o.y + o.h);
+    ctx.lineTo(o.x + o.w - 2, o.y + o.h);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#A1887F';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2 + 2, o.y + 20, t.trunkW - 4, o.h - 20);
+    ctx.fillStyle = '#5D4037';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2, o.y + 6, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#4E342E';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 - 3, o.y + 4, 7, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'willow') {
+    ctx.fillStyle = '#5D4037';
+    ctx.fillRect(o.x + (o.w - t.trunkW) / 2, o.y + 14, t.trunkW, o.h - 14);
+    ctx.strokeStyle = '#2E7D32';
+    ctx.lineWidth = 2;
+    for (let a = -80; a <= 80; a += 12) {
+      const rad = a * Math.PI / 180;
+      ctx.beginPath();
+      ctx.moveTo(o.x + o.w / 2, o.y + 8);
+      const len = 28 + Math.random() * 8;
+      ctx.quadraticCurveTo(
+        o.x + o.w / 2 + Math.sin(rad) * len * 0.6,
+        o.y + 8 + Math.abs(Math.cos(rad)) * 18,
+        o.x + o.w / 2 + Math.sin(rad) * len,
+        o.y + 8 + Math.abs(Math.cos(rad)) * 30
+      );
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawCactus(o) {
+  const t = o.type;
+  ctx.save();
+
+  if (t.name === 'saguaro') {
+    const cx = o.x + o.w / 2;
+    ctx.fillStyle = '#1B5E20';
+    ctx.fillRect(cx - 5, o.y + 8, 10, o.h - 8);
+    ctx.fillRect(cx - 9, o.y + 8, 18, 6);
+    ctx.fillRect(cx - 9, o.y + o.h - 4, 18, 4);
+    ctx.fillRect(cx - 18, o.y + 20, 16, 6);
+    ctx.fillRect(cx - 18, o.y + 14, 6, 12);
+    ctx.fillRect(cx + 2, o.y + 16, 16, 6);
+    ctx.fillRect(cx + 12, o.y + 10, 6, 12);
+    ctx.fillStyle = '#2E7D32';
+    ctx.fillRect(cx - 17, o.y + 22, 14, 2);
+    ctx.fillRect(cx + 3, o.y + 18, 14, 2);
+    ctx.strokeStyle = '#0D3B0F';
+    ctx.lineWidth = 1;
+    for (let i = 0; i < 5; i++) {
+      const sy = o.y + 14 + i * 8;
+      ctx.beginPath();
+      ctx.moveTo(cx - 5, sy);
+      ctx.lineTo(cx - 10, sy - 2);
+      ctx.moveTo(cx + 5, sy);
+      ctx.lineTo(cx + 10, sy - 2);
+      ctx.stroke();
+    }
+  } else if (t.name === 'prickly') {
+    ctx.fillStyle = '#1B5E20';
+    roundRect(ctx, o.x + 2, o.y + 4, o.w - 4, o.h - 8, 8);
+    ctx.fillStyle = '#2E7D32';
+    roundRect(ctx, o.x + 6, o.y + 8, o.w - 12, o.h - 16, 5);
+    roundRect(ctx, o.x - 2, o.y + 16, 10, 14, 4);
+    roundRect(ctx, o.x + o.w - 8, o.y + 12, 10, 14, 4);
+    ctx.fillStyle = '#1B5E20';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w - 3, o.y + 18, 3, 0, Math.PI * 2);
+    ctx.arc(o.x + 3, o.y + 22, 3, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'barrel') {
+    ctx.fillStyle = '#1B5E20';
+    roundRect(ctx, o.x + 2, o.y + 6, o.w - 4, o.h - 6, 10);
+    ctx.fillStyle = '#2E7D32';
+    roundRect(ctx, o.x + 4, o.y + 8, o.w - 8, o.h - 10, 8);
+    for (let i = 0; i < 3; i++) {
+      ctx.fillStyle = `rgba(255,255,255,${0.05 + i * 0.03})`;
+      ctx.beginPath();
+      ctx.arc(o.x + o.w / 2 - 2 + i * 6, o.y + o.h - 8 - i * 5, 3 + i, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#FF7043';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2, o.y + 6, 6, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#FFEB3B';
+    ctx.beginPath();
+    ctx.arc(o.x + o.w / 2 - 1, o.y + 5, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  } else if (t.name === 'cholla') {
+    const cx = o.x + o.w / 2;
+    ctx.fillStyle = '#2E7D32';
+    ctx.fillRect(cx - 3, o.y + 6, 6, o.h - 6);
+    for (let i = 0; i < 4; i++) {
+      const sy = o.y + 12 + i * 10;
+      ctx.fillRect(cx - 12, sy - 2, 10, 4);
+      ctx.fillRect(cx + 2, sy - 2, 10, 4);
+    }
+    ctx.fillStyle = '#1B5E20';
+    ctx.beginPath();
+    ctx.arc(cx, o.y + 4, 5, 0, Math.PI * 2);
+    ctx.arc(cx - 10, o.y + 14, 3.5, 0, Math.PI * 2);
+    ctx.arc(cx + 10, o.y + 14, 3.5, 0, Math.PI * 2);
+    ctx.arc(cx - 10, o.y + 24, 3.5, 0, Math.PI * 2);
+    ctx.arc(cx + 10, o.y + 24, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+function roundRect(ctx, x, y, w, h, r) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.lineTo(x + w - r, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+  ctx.lineTo(x + w, y + h - r);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  ctx.lineTo(x + r, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+  ctx.lineTo(x, y + r);
+  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function draw() {
+  ctx.clearRect(0, 0, 900, 380);
+
+  // Sky gradient
+  const skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+  skyGrad.addColorStop(0, '#C8E6C9');
+  skyGrad.addColorStop(0.6, '#E8F5E9');
+  skyGrad.addColorStop(1, '#F1F8E9');
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, 900, GROUND_Y);
+
+  // Hills
+  ctx.fillStyle = '#C5E1A5';
+  for (let i = 0; i < 6; i++) {
+    const hx = i * 200 - (frame * 0.3) % 1200;
+    ctx.beginPath();
+    ctx.ellipse(hx, GROUND_Y, 120, 40 + Math.sin(i * 1.7) * 15, 0, Math.PI, 0);
+    ctx.fill();
+  }
+
+  // Clouds
+  for (const c of clouds) {
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.beginPath();
+    ctx.ellipse(c.x, c.y, c.w / 2, 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(c.x - c.w * 0.25, c.y + 4, c.w * 0.3, 10, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.ellipse(c.x + c.w * 0.28, c.y + 3, c.w * 0.3, 11, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Ground
+  ctx.fillStyle = '#A5D6A7';
+  ctx.fillRect(0, GROUND_Y, 900, 80);
+  ctx.fillStyle = '#66BB6A';
+  ctx.fillRect(0, GROUND_Y, 900, 3);
+
+  // Ground texture
+  ctx.strokeStyle = '#81C784';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y + 14);
+  ctx.lineTo(900, GROUND_Y + 14);
+  ctx.stroke();
+
+  // Ground cracks
+  ctx.strokeStyle = '#4CAF50';
+  ctx.lineWidth = 1;
+  for (const c of groundCracks) {
+    ctx.beginPath();
+    ctx.moveTo(c.x, GROUND_Y + 4);
+    ctx.lineTo(c.x + c.w, GROUND_Y + 9);
+    ctx.lineTo(c.x + c.w + 2, GROUND_Y + 16);
+    ctx.stroke();
+  }
+
+  // Particles
+  for (const p of particles) {
+    const alpha = p.life / p.maxLife;
+    ctx.fillStyle = `rgba(139, 195, 74, ${alpha * 0.5})`;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size * alpha, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Obstacles
+  for (const o of obstacles) {
+    if (o.type.kind === 'tree') drawTree(o);
+    else drawCactus(o);
+  }
+
+  // Dino
+  drawDino();
+
+  // Score
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.font = 'bold 24px "Courier New", monospace';
+  ctx.fillText(String(score).padStart(5, '0'), 860, 18);
+
+  ctx.fillStyle = 'rgba(0,0,0,0.35)';
+  ctx.font = '13px "Courier New", monospace';
+  ctx.fillText('HI ' + String(highScore).padStart(5, '0'), 860, 48);
+
+  // Speed bar
+  const pct = Math.min(100, ((speed - BASE_SPEED) / (MAX_SPEED - BASE_SPEED)) * 100);
+  ctx.fillStyle = 'rgba(0,0,0,0.15)';
+  ctx.fillRect(10, 12, 160, 10);
+  const barColor = pct < 40 ? '#4CAF50' : pct < 70 ? '#FF9800' : '#f44336';
+  ctx.fillStyle = barColor;
+  ctx.fillRect(10, 12, 160 * (pct / 100), 10);
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.font = '10px "Courier New", monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText('SPEED ' + Math.round(pct) + '%', 14, 28);
+
+  // Start screen
+  if (!gameStarted) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.font = 'bold 34px "Courier New", monospace';
+    ctx.fillText('🦖 DINO RUNNER', 450, 100);
+    ctx.fillStyle = 'rgba(0,0,0,0.45)';
+    ctx.font = '16px "Courier New", monospace';
+    ctx.fillText('SPACE / UP / TAP to start', 450, 150);
+    ctx.fillStyle = 'rgba(0,0,0,0.25)';
+    ctx.font = '13px "Courier New", monospace';
+    ctx.fillText('🌲 Challenge the trees! 🌵', 450, 180);
+  }
+
+  // Game over
+  if (gameOver) {
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.font = 'bold 32px "Courier New", monospace';
+    ctx.fillText('GAME OVER', 450, 120);
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.font = '16px "Courier New", monospace';
+    ctx.fillText('Score: ' + score + '  |  Best: ' + highScore, 450, 162);
+    ctx.fillStyle = 'rgba(0,0,0,0.35)';
+    ctx.font = '14px "Courier New", monospace';
+    ctx.fillText('SPACE / R / TAP to restart', 450, 196);
+  }
+}
+
+function gameLoop() {
+  update();
+  draw();
+  requestAnimationFrame(gameLoop);
+}
+
+function handleJump() {
+  if (gameOver) { reset(); return; }
+  if (!gameStarted) { gameStarted = true; return; }
+  if (dino.grounded) {
+    dino.vy = JUMP_VEL;
+    dino.grounded = false;
+    for (let i = 0; i < 10; i++) {
+      particles.push({
+        x: dino.x + 20, y: GROUND_Y - 4,
+        vx: -Math.random() * 5 - 2, vy: -Math.random() * 4 - 2,
+        life: 22 + Math.random() * 12, maxLife: 34, size: 2 + Math.random() * 5
+      });
+    }
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    e.preventDefault();
+    handleJump();
+  }
+  if ((e.code === 'KeyR') && gameOver) reset();
+});
+
+canvas.addEventListener('click', handleJump);
+canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  handleJump();
+});
+
+highScore = localStorage.getItem('dinoHighScore') ? parseInt(localStorage.getItem('dinoHighScore')) : 0;
+reset();
+gameLoop();
+
+setInterval(() => {
+  if (highScore > 0) localStorage.setItem('dinoHighScore', highScore);
+}, 2000);
+</script>
+</body>
+</html>
